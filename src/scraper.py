@@ -121,6 +121,12 @@ if (detailTitleLink && detailTitleLink.innerText.trim()) {
 if (!title && cardLines.length > 0) {
   title = cardLines[0].replace(/\s*\(Verified job\)\s*$/i, '').trim();
 }
+if (!title) {
+  const headingTitle = detailCol.querySelector('h1, h2');
+  if (headingTitle && headingTitle.innerText.trim() && !/notifications|helpful\?/i.test(headingTitle.innerText)) {
+    title = headingTitle.innerText.trim();
+  }
+}
 
 // 4. Company
 let company = null;
@@ -136,13 +142,38 @@ if (!company && card) {
     company = ps[1].split('\n')[0].trim();
   }
 }
+if (!company && detailText) {
+  const headerLines = (detailText.split('About the job')[0] || '').split('\n').map(s => s.trim()).filter(Boolean);
+  if (headerLines.length >= 2 && title && headerLines[1] === title) {
+    company = headerLines[0];
+  }
+}
 
 // 5. Description
 let description = null;
-const aboutEl = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jobId}"]`) ||
-                document.querySelector('[componentkey^="JobDetails_AboutTheJob_"]');
+let aboutEl = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jobId}"]`) ||
+              document.querySelector('[componentkey^="JobDetails_AboutTheJob_"]');
+if (!aboutEl) {
+  const aboutHeading = Array.from(detailCol.querySelectorAll('h1, h2, h3, h4, p, div, span'))
+    .find(el => /^About the job$/i.test((el.innerText || '').trim()));
+  if (aboutHeading && aboutHeading.parentElement && aboutHeading.parentElement !== detailCol) {
+    aboutEl = aboutHeading.parentElement;
+  }
+}
 if (aboutEl && aboutEl.innerText.trim()) {
-  description = aboutEl.innerText.replace(/^About the job\s*/i, '').trim();
+  description = aboutEl.innerText
+    .replace(/^About the job\s*/i, '')
+    .replace(/\s*(?:\u2026|\.{3})?\s*(?:more|show less)\s*$/i, '')
+    .trim();
+}
+if (!description && /\bAbout the job\b/i.test(detailText)) {
+  const afterAbout = detailText.split(/\n\s*About the job\s*\n/i)[1];
+  if (afterAbout) {
+    description = afterAbout
+      .split(/\n\s*(?:About the company|Set alert for similar jobs|Show match details)\s*\n/i)[0]
+      .replace(/\s*(?:\u2026|\.{3})?\s*(?:more|show less)\s*$/i, '')
+      .trim();
+  }
 }
 
 // 6. Contact (recruiter / hiring team LinkedIn profile URL if available)
@@ -461,8 +492,20 @@ def scrape_linkedin_jobs(
                 ready = client.execute_script(
                     """
                     const jid = arguments[0];
-                    const aboutEl = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jid}"]`);
-                    return !!(aboutEl && aboutEl.innerText && aboutEl.innerText.trim().length > 20);
+                    const detailCols = Array.from(document.querySelectorAll('[data-testid="lazy-column"]'))
+                      .filter(el => el.getAttribute('componentkey') !== 'SearchResultsMainContent');
+                    const detailCol = detailCols[detailCols.length - 1] || document.body;
+                    const matchesJob = window.location.href.includes(`currentJobId=${jid}`) ||
+                                       !!detailCol.querySelector(`a[href*="/jobs/view/${jid}"], [componentkey$="-${jid}"]`);
+                    if (!matchesJob) return false;
+                    const legacyAbout = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jid}"]`);
+                    if (legacyAbout && legacyAbout.innerText && legacyAbout.innerText.trim().length > 20) {
+                      return true;
+                    }
+                    const aboutHeading = Array.from(detailCol.querySelectorAll('h1, h2, h3, h4, p, div, span'))
+                      .find(el => /^About the job$/i.test((el.innerText || '').trim()));
+                    return !!(aboutHeading && aboutHeading.parentElement &&
+                              aboutHeading.parentElement.innerText.trim().length > 40);
                     """,
                     [jid],
                 )
@@ -474,11 +517,21 @@ def scrape_linkedin_jobs(
             client.execute_script(
                 """
                 const jid = arguments[0];
-                const aboutEl = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jid}"]`) ||
-                                document.querySelector('[componentkey^="JobDetails_AboutTheJob_"]');
+                const detailCols = Array.from(document.querySelectorAll('[data-testid="lazy-column"]'))
+                  .filter(el => el.getAttribute('componentkey') !== 'SearchResultsMainContent');
+                const detailCol = detailCols[detailCols.length - 1] || document.body;
+                let aboutEl = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jid}"]`) ||
+                              document.querySelector('[componentkey^="JobDetails_AboutTheJob_"]');
+                if (!aboutEl) {
+                  const aboutHeading = Array.from(detailCol.querySelectorAll('h1, h2, h3, h4, p, div, span'))
+                    .find(el => /^About the job$/i.test((el.innerText || '').trim()));
+                  if (aboutHeading && aboutHeading.parentElement && aboutHeading.parentElement !== detailCol) {
+                    aboutEl = aboutHeading.parentElement;
+                  }
+                }
                 if (aboutEl) {
                   const moreBtn = Array.from(aboutEl.querySelectorAll('button, [role="button"], span'))
-                    .find(el => /^(\u2026|\\.{3})\\s*more$/i.test((el.innerText || '').trim()));
+                    .find(el => /^(?:\u2026|\\.{3})?\\s*more$/i.test((el.innerText || '').trim()));
                   if (moreBtn) {
                     try { moreBtn.click(); } catch (e) {}
                   }
@@ -488,6 +541,9 @@ def scrape_linkedin_jobs(
             )
             time.sleep(0.15)
             job_data = client.execute_script(EXTRACT_JOB_JS, [jid])
+            if not job_data.get("title") and not job_data.get("company") and not job_data.get("description"):
+                log(f"      -> Warning: failed to extract details for job {jid}; skipping.")
+                continue
             salary_str = job_data.get("salaryRange")
             if not meets_min_salary(salary_str, min_salary):
                 posted_max = extract_max_posted_salary(salary_str)
