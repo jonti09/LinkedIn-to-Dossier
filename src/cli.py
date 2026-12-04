@@ -9,11 +9,11 @@ import sys
 try:
     from .db import JobStore, default_db_path, extract_job_id as extract_id
     from .dossier import sync_jobs_to_dossier
-    from .scraper import extract_min_posted_salary, meets_min_salary, parse_salary_amount, scrape_linkedin_jobs
+    from .scraper import extract_max_posted_salary, meets_min_salary, parse_salary_amount, scrape_linkedin_jobs
 except ImportError:
     from db import JobStore, default_db_path, extract_job_id as extract_id
     from dossier import sync_jobs_to_dossier
-    from scraper import extract_min_posted_salary, meets_min_salary, parse_salary_amount, scrape_linkedin_jobs
+    from scraper import extract_max_posted_salary, meets_min_salary, parse_salary_amount, scrape_linkedin_jobs
 
 
 def get_project_root() -> str:
@@ -63,7 +63,7 @@ def main() -> int:
     parser.add_argument(
         "--min-salary",
         default=None,
-        help="Minimum base salary P required when a salary range 'P - Q' is posted (e.g. 90000 or 90k). Postings without a salary are kept.",
+        help="Minimum salary threshold X; requires upper bound Q >= X when a salary range 'P - Q' is posted (e.g. 90000 or 90k). Postings without a salary are kept.",
     )
     parser.add_argument(
         "--show-all-index",
@@ -138,10 +138,10 @@ def main() -> int:
         sal = j.get("salaryRange")
         if meets_min_salary(sal, min_salary_val):
             return True
-        p_min = extract_min_posted_salary(sal)
+        p_max = extract_max_posted_salary(sal)
         log(
             f"Filtering out '{j.get('title')} · {j.get('company')}' "
-            f"(posted salary '{sal}' [min={p_min:g}] < {min_salary_val:g})"
+            f"(posted salary '{sal}' [max={p_max:g}] < {min_salary_val:g})"
         )
         return False
 

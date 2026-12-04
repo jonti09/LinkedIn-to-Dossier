@@ -40,14 +40,14 @@ def parse_salary_amount(raw: str) -> Optional[float]:
     return val
 
 
-def extract_min_posted_salary(salary_range: Optional[str]) -> Optional[float]:
+def extract_max_posted_salary(salary_range: Optional[str]) -> Optional[float]:
     """
-    Extract the lower bound P from a posted salary range string 'P - Q' (or single salary figure 'P').
+    Extract the upper bound Q from a posted salary range string 'P - Q' (or single salary figure 'P').
     Examples:
-      '115K GBP/yr - 145K GBP/yr' -> 115000.0
-      '£120,000 - £168,000'       -> 120000.0
-      '$100K/yr - $150K/yr'       -> 100000.0
-      '£90 - £110k'               -> 90000.0
+      '115K GBP/yr - 145K GBP/yr' -> 145000.0
+      '£120,000 - £168,000'       -> 168000.0
+      '$100K/yr - $150K/yr'       -> 150000.0
+      '£90 - £110k'               -> 110000.0
       'up to £135k'               -> 135000.0
       None                        -> None
     """
@@ -57,19 +57,24 @@ def extract_min_posted_salary(salary_range: Optional[str]) -> Optional[float]:
     matches = list(re.finditer(r"(\d+(?:\.\d+)?)\s*([kKmM])?", cleaned))
     if not matches:
         return None
-    first = matches[0]
-    val = float(first.group(1))
-    suffix = (first.group(2) or "").lower()
-    # Handle shorthand ranges like "£90 - £110k" where only the upper bound has the 'k' suffix
-    if not suffix and len(matches) > 1 and val < 1000:
-        second_suffix = (matches[1].group(2) or "").lower()
-        if second_suffix == "k":
-            suffix = "k"
-    if suffix == "k":
-        val *= 1000.0
-    elif suffix == "m":
-        val *= 1_000_000.0
-    return val
+    first_suffix = (matches[0].group(2) or "").lower()
+    last_suffix = (matches[-1].group(2) or "").lower()
+    values = []
+    for m in matches:
+        val = float(m.group(1))
+        suffix = (m.group(2) or "").lower()
+        # Handle shorthand ranges like "£90 - £110k" where only one bound has the 'k'/'m' suffix
+        if not suffix and len(matches) > 1 and val < 1000:
+            if last_suffix in ("k", "m"):
+                suffix = last_suffix
+            elif first_suffix in ("k", "m"):
+                suffix = first_suffix
+        if suffix == "k":
+            val *= 1000.0
+        elif suffix == "m":
+            val *= 1_000_000.0
+        values.append(val)
+    return max(values)
 
 
 def meets_min_salary(salary_range: Optional[str], min_salary: Optional[float]) -> bool:
@@ -77,14 +82,14 @@ def meets_min_salary(salary_range: Optional[str], min_salary: Optional[float]) -
     Return True if:
     - min_salary filter is not set, OR
     - no salary is posted on the listing (salary_range is None/unparseable), OR
-    - the posted lower bound P >= min_salary.
+    - the posted upper bound Q >= min_salary.
     """
     if min_salary is None or min_salary <= 0:
         return True
-    posted_min = extract_min_posted_salary(salary_range)
-    if posted_min is None:
+    posted_max = extract_max_posted_salary(salary_range)
+    if posted_max is None:
         return True
-    return posted_min >= min_salary
+    return posted_max >= min_salary
 
 
 EXTRACT_JOB_JS = r"""
@@ -485,10 +490,10 @@ def scrape_linkedin_jobs(
             job_data = client.execute_script(EXTRACT_JOB_JS, [jid])
             salary_str = job_data.get("salaryRange")
             if not meets_min_salary(salary_str, min_salary):
-                posted_min = extract_min_posted_salary(salary_str)
+                posted_max = extract_max_posted_salary(salary_str)
                 log(
                     f"      -> Filtering out '{job_data.get('title')} · {job_data.get('company')}' "
-                    f"(posted salary '{salary_str}' [min={posted_min:g}] < {min_salary:g})"
+                    f"(posted salary '{salary_str}' [max={posted_max:g}] < {min_salary:g})"
                 )
                 continue
             results.append(job_data)
