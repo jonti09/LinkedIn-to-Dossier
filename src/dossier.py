@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -46,7 +47,7 @@ class DossierClient:
             pass
         return link.replace("http://127.0.0.1:3000", self.base_url).replace("http://localhost:3000", self.base_url)
 
-    def _load_or_refresh_token(self) -> str:
+    def _load_or_refresh_token(self, force_refresh: bool = False) -> str:
         auth_dir = os.path.expanduser("~/.mcp-auth/mcp-remote-v1")
         token_files = glob.glob(os.path.join(auth_dir, "*_tokens.json"))
         client_files = glob.glob(os.path.join(auth_dir, "*_client_info.json"))
@@ -66,7 +67,7 @@ class DossierClient:
             client_info = json.load(f)
 
         expires_at = tokens.get("expires_at", 0) / 1000.0
-        if time.time() > (expires_at - 60) and "refresh_token" in tokens:
+        if (force_refresh or time.time() > (expires_at - 60)) and "refresh_token" in tokens:
             try:
                 data = urllib.parse.urlencode({
                     "grant_type": "refresh_token",
@@ -90,11 +91,6 @@ class DossierClient:
         return tokens["access_token"]
 
     def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream, */*",
-            "Authorization": f"Bearer {self.token}",
-        }
         body = json.dumps({
             "jsonrpc": "2.0",
             "id": 1,
@@ -102,22 +98,34 @@ class DossierClient:
             "params": {"name": tool_name, "arguments": arguments},
         }).encode("utf-8")
 
-        req = urllib.request.Request(self.mcp_url, data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            content = resp.read().decode("utf-8")
-            for line in content.split("\n"):
-                if line.startswith("data: "):
-                    data = json.loads(line[6:])
-                    res = data.get("result", {})
-                    if res.get("isError"):
-                        err_text = res.get("content", [{}])[0].get("text", "Unknown MCP tool error")
-                        raise RuntimeError(f"Dossier MCP Error ({tool_name}): {err_text}")
-                    text = res.get("content", [{}])[0].get("text", "{}")
-                    try:
-                        return json.loads(text)
-                    except Exception:
-                        return text
-        return None
+        for attempt in range(2):
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream, */*",
+                "Authorization": f"Bearer {self.token}",
+            }
+            req = urllib.request.Request(self.mcp_url, data=body, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    content = resp.read().decode("utf-8")
+                    for line in content.split("\n"):
+                        if line.startswith("data: "):
+                            data = json.loads(line[6:])
+                            res = data.get("result", {})
+                            if res.get("isError"):
+                                err_text = res.get("content", [{}])[0].get("text", "Unknown MCP tool error")
+                                raise RuntimeError(f"Dossier MCP Error ({tool_name}): {err_text}")
+                            text = res.get("content", [{}])[0].get("text", "{}")
+                            try:
+                                return json.loads(text)
+                            except Exception:
+                                return text
+                return None
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and attempt == 0:
+                    self.token = self._load_or_refresh_token(force_refresh=True)
+                    continue
+                raise
 
     def get_candidate_profile(self) -> Dict[str, Any]:
         if self.profile is None:

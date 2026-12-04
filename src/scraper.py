@@ -123,7 +123,7 @@ if (!title && cardLines.length > 0) {
 }
 if (!title) {
   const headingTitle = detailCol.querySelector('h1, h2');
-  if (headingTitle && headingTitle.innerText.trim() && !/notifications|helpful\?/i.test(headingTitle.innerText)) {
+  if (headingTitle && headingTitle.innerText.trim() && !/notifications|helpful\?|something went wrong|not found/i.test(headingTitle.innerText)) {
     title = headingTitle.innerText.trim();
   }
 }
@@ -541,8 +541,8 @@ def scrape_linkedin_jobs(
             )
             time.sleep(0.15)
             job_data = client.execute_script(EXTRACT_JOB_JS, [jid])
-            if not job_data.get("title") and not job_data.get("company") and not job_data.get("description"):
-                log(f"      -> Warning: failed to extract details for job {jid}; skipping.")
+            if not job_data.get("title") or not job_data.get("company"):
+                log(f"      -> Warning: incomplete details for job {jid} (title={job_data.get('title')!r}, company={job_data.get('company')!r}); skipping.")
                 continue
             salary_str = job_data.get("salaryRange")
             if not meets_min_salary(salary_str, min_salary):
